@@ -24,8 +24,9 @@ Requirements: 64-bit Windows 10 version 2004 or later, or Windows 11.
    **Region Share (share this window)**.
 4. Right-click the label for size presets, a toggle for showing your mouse cursor, and Exit.
 
-Drag the frame against the top of a monitor and the label flips inside the frame, so the shared
-area reaches the very top edge of the screen. Pull it back down to flip it out again.
+Drag the frame against the top of a monitor, or resize its top edge up to it, and the label
+flips to the bottom edge of the frame so the shared area reaches the very top row of the screen.
+Pull the frame back down to flip the label back to the top.
 
 ## How it works
 
