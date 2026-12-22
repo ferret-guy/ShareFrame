@@ -5,7 +5,7 @@ share a window.
 
 ShareFrame puts a resizable, see-through frame on your screen. Whatever is inside the frame is
 mirrored into a second window, and that window is what you pick in your meeting app. The frame
-itself and its label are never shared.
+itself is never shared.
 
 ## Download
 
@@ -18,15 +18,17 @@ Requirements: 64-bit Windows 10 version 2004 or later, or Windows 11.
 ## Use
 
 1. Run `ShareFrame.exe`. An orange frame appears.
-2. Drag the label to move the frame; drag any edge or corner to resize it. The inside of the
-   frame is a real hole, so you can click and type through it.
+2. Drag the small grip (the dots inside the frame's top-left corner) to move the frame; drag
+   any edge or corner to resize it. The inside of the frame is a real hole, so you can click
+   and type through it.
 3. In your meeting app choose to share a *window* and pick
    **Region Share (share this window)**.
-4. Right-click the label for size presets, a toggle for showing your mouse cursor, and Exit.
+4. Right-click the grip or the border for the current size, size presets, a toggle for showing
+   your mouse cursor, and Exit. The X next to the grip closes ShareFrame.
 
-Drag the frame against the top of a monitor, or resize its top edge up to it, and the label
-flips to the bottom edge of the frame so the shared area reaches the very top row of the screen.
-Pull the frame back down to flip the label back to the top.
+Drag the frame against the top of a monitor and it snaps onto the top edge; the shared area
+then starts at the very top row of the screen. The top border stays where it is so you can
+still grab it to resize, and like the rest of the frame it is never shared.
 
 ## How it works
 

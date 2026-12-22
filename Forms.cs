@@ -58,9 +58,9 @@ sealed class MirrorForm : Form
 }
 
 /// <summary>
-/// The on-screen frame: a coloured border plus a small drag tab. The interior is cut out of the
-/// window (clicks go straight through) and the whole frame is excluded from screen capture,
-/// so viewers never see it.
+/// The on-screen frame: a coloured border with a tiny handle (drag grip + close) tucked inside
+/// its top-left corner. The interior is cut out of the window, so clicks go straight through,
+/// and the whole frame is excluded from screen capture, so viewers never see any of it.
 /// </summary>
 sealed class FrameForm : Form
 {
@@ -68,6 +68,8 @@ sealed class FrameForm : Form
     readonly MirrorForm _mirrorForm = new();
     Mirror? _mirror;
     bool _cursor = true;
+    bool _atTop;        // frame is touching the top of its monitor
+    Size _grab;         // where inside the window the mouse grabbed it, for the current drag
 
     public FrameForm()
     {
@@ -80,45 +82,28 @@ sealed class FrameForm : Form
         AutoScaleMode = AutoScaleMode.None;
         DoubleBuffered = true;
         var wa = Screen.PrimaryScreen!.WorkingArea;
-        Size = new Size(Math.Min(1280, wa.Width - 80) + 2 * Border, Math.Min(720, wa.Height - 120) + Tab + 2 * Border);
+        Size = new Size(Math.Min(1280, wa.Width - 80) + 2 * Border, Math.Min(720, wa.Height - 120) + 2 * Border);
         Location = new Point(wa.X + (wa.Width - Width) / 2, wa.Y + (wa.Height - Height) / 2);
-        MinimumSize = new Size(TabWidth + 20, Tab + 2 * Border + 60);
+        MinimumSize = new Size(2 * Cell + 2 * Border + 40, Cell + 2 * Border + 40);
     }
 
     float Scale96 => DeviceDpi / 96f;
     int Border => (int)Math.Round(4 * Scale96);
-    int Tab => (int)Math.Round(26 * Scale96);
-    int TabWidth => (int)Math.Round(250 * Scale96);
+    int Cell => (int)Math.Round(20 * Scale96);
 
-    // Normally the label sits above the frame's top-left corner. When the frame is dragged (or
-    // its top edge resized) against the top of a monitor there is no room for it there, so the
-    // layout "flips": the top border disappears, the shared area starts at the monitor's first
-    // pixel row, and the label hangs below the bottom-left corner instead. The window itself never
-    // leaves the screen. The label is part of the frame window, which is excluded from capture,
-    // so viewers never see it in either position.
-    bool _flipped;
-    bool _dragStartFlipped;
+    /// <summary>The hole in the window (client coordinates).</summary>
+    Rectangle Hole => new(Border, Border, Width - 2 * Border, Height - 2 * Border);
 
-    int TopInset => _flipped ? 0 : Tab + Border;            // window top    -> shared area top
-    int BottomInset => _flipped ? Border + Tab : Border;    // window bottom -> shared area bottom
+    /// <summary>
+    /// The shared area (client coordinates). Normally it is exactly the hole. When the frame
+    /// touches the top of the monitor it also takes in the strip under the top border, so the
+    /// share reaches the screen's very first pixel row while the border stays grabbable.
+    /// </summary>
+    Rectangle Shared => _atTop ? new(Border, 0, Width - 2 * Border, Height - Border) : Hole;
 
-    /// <summary>The shared area, in client coordinates.</summary>
-    Rectangle Interior => new(Border, TopInset, Width - 2 * Border, Height - TopInset - BottomInset);
-
-    /// <summary>The border ring's outer rectangle (the window minus the label strip).</summary>
-    Rectangle Ring => new(0, _flipped ? 0 : Tab, Width, Height - Tab);
-
-    Rectangle TabRect
-    {
-        get
-        {
-            if (!_flipped) return new(0, 0, TabWidth, Tab);
-            // No room below the frame either (it spans the whole monitor height): tuck it inside.
-            bool offScreen = Bottom > Screen.FromRectangle(Bounds).Bounds.Bottom;
-            return offScreen ? new(Border, Interior.Bottom - Tab, TabWidth, Tab) : new(0, Height - Tab, TabWidth, Tab);
-        }
-    }
-    Rectangle CloseRect { get { var t = TabRect; return new(t.Right - Tab, t.Top, Tab, Tab); } }
+    Rectangle GripRect => new(Border, Border, Cell, Cell);
+    Rectangle CloseRect => new(Border + Cell, Border, Cell, Cell);
+    Rectangle HandleRect => Rectangle.Union(GripRect, CloseRect);
 
     protected override CreateParams CreateParams
     {
@@ -140,7 +125,6 @@ sealed class FrameForm : Form
         _mirrorForm.FormClosed += (_, _) => Close();
         _mirrorForm.Show();
         _mirror = new Mirror(_mirrorForm.Handle);
-        _mirror.AdapterChanged += () => { try { BeginInvoke(Invalidate); } catch { } };
         Sync();
 #if DEBUG
         if (Environment.GetEnvironmentVariable("SHAREFRAME_SELFTEST") is { Length: > 0 } dir) SelfTest(dir);
@@ -155,56 +139,36 @@ sealed class FrameForm : Form
 
 #if DEBUG
     /// <summary>
-    /// Drives the same WM_MOVING / WM_SIZING messages a real drag produces (no mouse involved),
-    /// then photographs the frame as it actually appears on screen.
+    /// Replays the positions a drag would produce (no mouse involved) and photographs the frame
+    /// as it actually appears on screen.
     /// </summary>
     void SelfTest(string dir)
     {
         int step = 0;
         var timer = new System.Windows.Forms.Timer { Interval = 700 };
-        void Propose(int msg, int edge, RECT rc)
-        {
-            SendMessage(Handle, WM_ENTERSIZEMOVE, 0, 0);
-            IntPtr mem = Marshal.AllocHGlobal(Marshal.SizeOf<RECT>());
-            Marshal.StructureToPtr(rc, mem, false);
-            SendMessage(Handle, msg, edge, mem);
-            rc = Marshal.PtrToStructure<RECT>(mem);
-            Marshal.FreeHGlobal(mem);
-            SetBounds(rc.Left, rc.Top, rc.Right - rc.Left, rc.Bottom - rc.Top);
-        }
         timer.Tick += (_, _) =>
         {
-            int monTop = Screen.FromControl(this).Bounds.Top;
-            try { Run(monTop); }
-            catch (Exception ex) { File.AppendAllText(Path.Combine(dir, "selftest.txt"), $"step {step}: {ex}\n"); timer.Stop(); Close(); }
-            step++;
-        };
-        void Run(int monTop)
-        {
+            var mon = Screen.FromControl(this).Bounds;
+            _grab = new Size(Border + Cell / 2, Border + Cell / 2);     // as if grabbed by the grip
             switch (step)
             {
-                case 0: Propose(WM_MOVING, 0, new RECT { Left = Left, Top = monTop + 5, Right = Right, Bottom = monTop + 5 + Height }); break;
-                case 2: Propose(WM_MOVING, 0, new RECT { Left = Left, Top = monTop + 200, Right = Right, Bottom = monTop + 200 + Height }); break;
-                case 4: Propose(WM_SIZING, 3 /* WMSZ_TOP */, new RECT { Left = Left, Top = monTop + 3, Right = Right, Bottom = Bottom }); break;
+                // drag up until the mouse is 6 px from the top, hold and wiggle, then drag away
+                case 0: foreach (int y in new[] { 300, 120, 30, 6, 6, 8, 6 }) Location = DragTo(new Point(Left + _grab.Width + 3, mon.Top + y), mon); break;
+                case 2: Location = DragTo(new Point(Left + _grab.Width, mon.Top + 220), mon); break;
                 default:
-                    const int w = 420, h = 70;
-                    using (var bmp = new Bitmap(w, 2 * h + 10))
+                    const int w = 300, h = 60;
+                    using (var bmp = new Bitmap(w, h))
                     {
-                        using (var g = Graphics.FromImage(bmp))
-                        {
-                            g.Clear(Color.Magenta);
-                            var op = CopyPixelOperation.SourceCopy;
-                            g.CopyFromScreen(Left, Top, 0, 0, new Size(w, h), op);
-                            g.CopyFromScreen(Left, Bottom - h, 0, h + 10, new Size(w, h), op);
-                        }
+                        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(Left, Top, 0, 0, new Size(w, h));
                         bmp.Save(Path.Combine(dir, $"selftest{step}.png"));
                     }
                     File.AppendAllText(Path.Combine(dir, "selftest.txt"),
-                        $"step {step}: bounds={Bounds} flipped={_flipped} tab={TabRect} shared={RectangleToScreen(Interior)} mirror={_mirrorForm.Bounds}\n");
-                    if (step == 5) Close();
+                        $"step {step}: bounds={Bounds} atTop={_atTop} shared={RectangleToScreen(Shared)} mirror={_mirrorForm.Bounds}\n");
+                    if (step == 3) Close();
                     break;
             }
-        }
+            step++;
+        };
         timer.Start();
     }
 #endif
@@ -215,20 +179,21 @@ sealed class FrameForm : Form
     void Sync()
     {
         if (!IsHandleCreated || WindowState != FormWindowState.Normal) return;
+        _atTop = Top == Screen.FromRectangle(Bounds).Bounds.Top;
 
-        // Window shape = label + border ring; the interior is not part of the window at all.
+        // Window shape = border ring + handle; the rest of the interior is not part of the window.
         using (var path = new GraphicsPath(FillMode.Alternate))
         {
-            path.AddRectangle(Ring);
-            path.AddRectangle(Interior);
+            path.AddRectangle(ClientRectangle);
+            path.AddRectangle(Hole);
             var rgn = new Region(path);
-            rgn.Union(TabRect);
+            rgn.Union(HandleRect);
             Region = rgn;
         }
         Invalidate();
 
         if (_mirror == null) return;
-        var r = RectangleToScreen(Interior);
+        var r = RectangleToScreen(Shared);
         SetWindowPos(_mirrorForm.Handle, HWND_BOTTOM, r.X, r.Y, r.Width, r.Height, SWP_NOACTIVATE);
         _mirror.SetRegion(r);
     }
@@ -236,28 +201,40 @@ sealed class FrameForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-        using var font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        var i = Interior;
-        var tab = TabRect; tab.Width -= Tab;
-        TextRenderer.DrawText(g, $"  ⠿ Region Share  {i.Width}×{i.Height}", font, tab, Color.White,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
-        TextRenderer.DrawText(g, "✕", font, CloseRect, Color.White,
-            TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        // Grip: 2 x 3 dots.
+        var grip = GripRect;
+        float d = 2.2f * Scale96, gap = 5f * Scale96;
+        float cx = grip.X + grip.Width / 2f, cy = grip.Y + grip.Height / 2f;
+        for (int col = 0; col < 2; col++)
+            for (int row = -1; row <= 1; row++)
+                g.FillEllipse(Brushes.White, cx + (col - 0.5f) * gap - d / 2, cy + row * gap - d / 2, d, d);
+
+        // Close: an X.
+        var c = CloseRect;
+        float m = 6f * Scale96;
+        using var pen = new Pen(Color.White, 1.6f * Scale96);
+        g.DrawLine(pen, c.Left + m, c.Top + m, c.Right - m, c.Bottom - m);
+        g.DrawLine(pen, c.Right - m, c.Top + m, c.Left + m, c.Bottom - m);
     }
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
-        if (e.Button == MouseButtons.Left && CloseRect.Contains(e.Location)) Close();
+        if (!CloseRect.Contains(e.Location)) return;
+        if (e.Button == MouseButtons.Left) Close();
+        else if (e.Button == MouseButtons.Right) ShowMenu(Cursor.Position);
     }
 
     void ShowMenu(Point screen)
     {
         var menu = new ContextMenuStrip();
+        var shared = Shared;
+        menu.Items.Add(new ToolStripMenuItem($"Sharing {shared.Width} × {shared.Height}") { Enabled = false });
         foreach (var (w, h) in new[] { (1280, 720), (1600, 900), (1920, 1080), (2560, 1440) })
             menu.Items.Add($"{w} × {h}", null, (_, _) =>
-                Size = new Size(w + 2 * Border, h + TopInset + BottomInset));
+                Size = new Size(w + 2 * Border, h + (_atTop ? Border : 2 * Border)));
         menu.Items.Add(new ToolStripSeparator());
         var cur = new ToolStripMenuItem("Show mouse cursor to viewers") { Checked = _cursor };
         cur.Click += (_, _) => { _cursor = !_cursor; _mirror?.SetCursor(_cursor); };
@@ -277,15 +254,35 @@ sealed class FrameForm : Form
                 m.Result = HitTest(p);
                 return;
             case WM_ENTERSIZEMOVE:
-                _dragStartFlipped = _flipped;
+                _grab = new Size(Cursor.Position.X - Left, Cursor.Position.Y - Top);
                 break;
             case WM_MOVING:
-            case WM_SIZING:
+            {
+                // Position the window from the mouse ourselves rather than adjusting the rectangle
+                // Windows proposes: Windows carries any adjustment into its next proposal, which
+                // makes snapping drift. Size is never touched here.
                 var rc = Marshal.PtrToStructure<RECT>(m.LParam);
-                FlipNearMonitorTop(ref rc, sizing: m.Msg == WM_SIZING, Screen.FromPoint(Cursor.Position).Bounds.Top);
+                int w = rc.Right - rc.Left, h = rc.Bottom - rc.Top;
+                var pos = DragTo(Cursor.Position, Screen.FromPoint(Cursor.Position).Bounds);
+                rc.Left = pos.X; rc.Top = pos.Y; rc.Right = pos.X + w; rc.Bottom = pos.Y + h;
                 Marshal.StructureToPtr(rc, m.LParam, false);
                 m.Result = 1;
                 return;
+            }
+            case WM_SIZING:
+            {
+                // Resizing the top edge up to the monitor top: land exactly on it.
+                var rc = Marshal.PtrToStructure<RECT>(m.LParam);
+                int monTop = Screen.FromPoint(Cursor.Position).Bounds.Top;
+                if (rc.Top < monTop && rc.Top >= monTop - 2 * Border)
+                {
+                    rc.Top = monTop;
+                    Marshal.StructureToPtr(rc, m.LParam, false);
+                    m.Result = 1;
+                    return;
+                }
+                break;
+            }
             case WM_NCLBUTTONDBLCLK:
                 return;     // no maximise on double-click
             case WM_NCRBUTTONUP:
@@ -296,40 +293,24 @@ sealed class FrameForm : Form
     }
 
     /// <summary>
-    /// Called for every step of a move or resize with the rectangle Windows proposes. Windows
-    /// always proposes "where the drag started + how far the mouse moved", so the proposal is in
-    /// the layout the drag started with; work out the shared area it implies, decide whether the
-    /// label still fits above it, and hand back the window rectangle for the right layout.
+    /// Where the window's top-left goes when the mouse (holding the window at _grab) is at
+    /// <paramref name="cursor"/>. Near the top of the monitor the frame snaps onto the top edge.
     /// </summary>
-    void FlipNearMonitorTop(ref RECT rc, bool sizing, int monTop)
+    Point DragTo(Point cursor, Rectangle monitor)
     {
-        int top = rc.Top + (_dragStartFlipped ? 0 : Tab + Border);          // proposed shared area
-        int bottom = rc.Bottom - (_dragStartFlipped ? Border + Tab : Border);
+        int x = cursor.X - _grab.Width, y = cursor.Y - _grab.Height;
         int snap = (int)Math.Round(12 * Scale96);
-
-        _flipped = top - Border - Tab <= monTop + snap;                     // would the label touch the top?
-        if (_flipped)
-        {
-            if (!sizing) bottom += monTop - top;                            // moving keeps the size
-            rc.Top = monTop;
-            rc.Bottom = bottom + Border + Tab;
-        }
-        else
-        {
-            rc.Top = top - Border - Tab;
-            rc.Bottom = bottom + Border;
-        }
+        if (y <= monitor.Top + snap) y = monitor.Top;
+        return new Point(x, y);
     }
 
     int HitTest(Point p)
     {
-        if (TabRect.Contains(p)) return CloseRect.Contains(p) ? HTCLIENT : HTCAPTION;
-        var o = Ring;
-        if (!o.Contains(p)) return HTNOWHERE;
+        if (CloseRect.Contains(p)) return HTCLIENT;
+        if (GripRect.Contains(p)) return HTCAPTION;
         int grip = (int)Math.Round(18 * Scale96);
-        bool hasTop = !_flipped;    // flipped: the monitor edge is the top border
-        bool l = p.X < grip, r = p.X >= o.Right - grip, t = hasTop && p.Y < o.Top + grip, b = p.Y >= o.Bottom - grip;
-        bool onL = p.X < Border, onR = p.X >= o.Right - Border, onT = hasTop && p.Y < o.Top + Border, onB = p.Y >= o.Bottom - Border;
+        bool l = p.X < grip, r = p.X >= Width - grip, t = p.Y < grip, b = p.Y >= Height - grip;
+        bool onL = p.X < Border, onR = p.X >= Width - Border, onT = p.Y < Border, onB = p.Y >= Height - Border;
         if ((onT || onL) && t && l) return HTTOPLEFT;
         if ((onT || onR) && t && r) return HTTOPRIGHT;
         if ((onB || onL) && b && l) return HTBOTTOMLEFT;
